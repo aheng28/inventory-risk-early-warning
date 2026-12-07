@@ -3,7 +3,7 @@
 --
 -- Star-schema style:
 --   * dimension tables  : stores, products  (who / what)
---   * fact tables       : daily_sales, daily_stock, stock_receipts,
+--   * fact tables       : daily_sales, daily_stock, purchase_orders, stock_receipts,
 --                         stock_writeoffs, batch_stock_snapshot (what happened)
 --   * supporting tables : promotions, product_profiles
 -- Dates are stored as ISO text (YYYY-MM-DD), which SQLite sorts and
@@ -17,6 +17,7 @@ DROP TABLE IF EXISTS stock_writeoffs;
 DROP TABLE IF EXISTS daily_stock;
 DROP TABLE IF EXISTS daily_sales;
 DROP TABLE IF EXISTS stock_receipts;
+DROP TABLE IF EXISTS purchase_orders;
 DROP TABLE IF EXISTS promotions;
 DROP TABLE IF EXISTS product_profiles;
 DROP TABLE IF EXISTS products;
@@ -66,6 +67,19 @@ CREATE TABLE promotions (
 -- ---------------------------------------------------------------------
 -- Facts
 -- ---------------------------------------------------------------------
+-- Every order the buyer placed. Orders due after the last day of data are
+-- still "open" (in transit): the stockout check needs to know about them.
+CREATE TABLE purchase_orders (
+    order_id       TEXT PRIMARY KEY,
+    order_date     TEXT NOT NULL,
+    store_id       TEXT NOT NULL REFERENCES stores(store_id),
+    sku_id         TEXT NOT NULL REFERENCES products(sku_id),
+    units_ordered  INTEGER NOT NULL CHECK (units_ordered > 0),
+    due_date       TEXT NOT NULL,
+    order_type     TEXT NOT NULL CHECK (order_type IN ('replenishment', 'bulk_buy')),
+    CHECK (due_date >= order_date)
+);
+
 -- Every delivery is a batch with its own expiry date.
 CREATE TABLE stock_receipts (
     batch_id        TEXT PRIMARY KEY,
@@ -129,5 +143,6 @@ CREATE TABLE batch_stock_snapshot (
 CREATE INDEX idx_sales_sku_date     ON daily_sales (sku_id, sale_date);
 CREATE INDEX idx_stock_sku_date     ON daily_stock (sku_id, stock_date);
 CREATE INDEX idx_receipts_sku_date  ON stock_receipts (sku_id, receipt_date);
+CREATE INDEX idx_orders_sku_date    ON purchase_orders (sku_id, order_date);
 CREATE INDEX idx_writeoffs_sku_date ON stock_writeoffs (sku_id, writeoff_date);
 CREATE INDEX idx_products_category  ON products (category);

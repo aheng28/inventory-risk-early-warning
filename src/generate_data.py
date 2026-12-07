@@ -5,7 +5,8 @@ The script simulates 12 months of trading for a small chain of stores:
 
 * a product catalogue (SKUs with category, price, cost, case size, shelf life)
 * daily customer demand with weekly and yearly seasonality and promotions
-* a simple store replenishment policy (reorder point / order-up-to level)
+* a simple store replenishment policy (reorder point / order-up-to level),
+  with every purchase order logged (orders still in transit at the end stay open)
 * stock deliveries in batches, each batch with its own expiry date
 * first-in-first-out (FIFO) selling, and write-offs when a batch expires
 
@@ -228,6 +229,7 @@ def simulate_store_product(rng: np.random.Generator, product, store, dates: pd.D
     pipeline: list[tuple[int, int, str]] = []   # (arrival day index, units, receipt type)
     sales_history: list[int] = []
     batch_no = 0
+    order_no = 0
 
     def new_batch(received: pd.Timestamp, units: int, receipt_type: str) -> None:
         nonlocal batch_no
@@ -240,6 +242,17 @@ def simulate_store_product(rng: np.random.Generator, product, store, dates: pd.D
         out["receipts"].append((batch.batch_id, received.date().isoformat(), store.store_id,
                                 product.sku_id, units, round(product.unit_cost, 2),
                                 expiry.date().isoformat(), receipt_type))
+
+    def place_order(day_idx: int, units: int, order_type: str) -> None:
+        # Every order is logged. Orders still in transit at the end of the
+        # period stay "open", just like a real purchase-order book.
+        nonlocal order_no
+        order_no += 1
+        due = dates[0] + pd.Timedelta(days=day_idx + lead)
+        out["orders"].append((f"PO-{store.store_id}-{product.sku_id}-{order_no:03d}",
+                              dates[day_idx].date().isoformat(), store.store_id, product.sku_id,
+                              units, due.date().isoformat(), order_type))
+        pipeline.append((day_idx + lead, units, order_type))
 
     # Opening stock for products already on sale when the simulation starts.
     if launch_idx == 0:
@@ -305,12 +318,12 @@ def simulate_store_product(rng: np.random.Generator, product, store, dates: pd.D
         position = closing + on_order
         reorder_point = forecast * (lead + safety_days)
         order_up_to = forecast * (lead + safety_days + review_days)
-        if position <= reorder_point and i + lead < len(dates):
-            pipeline.append((i + lead, _round_up_to_case(order_up_to - position, case), "replenishment"))
+        if position <= reorder_point:
+            place_order(i, _round_up_to_case(order_up_to - position, case), "replenishment")
 
         if bulk_day == i and i + lead < len(dates):
             cover = rng.integers(*config.BULK_BUY_DAYS_OF_COVER)
-            pipeline.append((i + lead, _round_up_to_case(forecast * cover, case), "bulk_buy"))
+            place_order(i, _round_up_to_case(forecast * cover, case), "bulk_buy")
 
     # Batch-level stock still on hand at the end: needed for expiry-risk analysis.
     for b in batches:
@@ -334,7 +347,8 @@ def generate_dataset(seed: int = config.RANDOM_SEED,
     products = build_products(rng, n_products, dates[0])
     promotions = build_promotions(rng, products, dates)
 
-    out: dict[str, list] = {"sales": [], "stock": [], "receipts": [], "writeoffs": [], "batches": []}
+    out: dict[str, list] = {"sales": [], "stock": [], "receipts": [], "writeoffs": [],
+                            "batches": [], "orders": []}
     for product in products.itertuples():
         discount = _discount_by_day(promotions, product.sku_id, dates)
         demand_mean = expected_demand(rng, product, dates, discount)
@@ -346,6 +360,8 @@ def generate_dataset(seed: int = config.RANDOM_SEED,
         "products": products.drop(columns="demand_profile"),
         "product_profiles": products[["sku_id", "demand_profile"]],
         "promotions": promotions,
+        "purchase_orders": pd.DataFrame(out["orders"], columns=[
+            "order_id", "order_date", "store_id", "sku_id", "units_ordered", "due_date", "order_type"]),
         "stock_receipts": pd.DataFrame(out["receipts"], columns=[
             "batch_id", "receipt_date", "store_id", "sku_id", "units_received",
             "unit_cost", "expiry_date", "receipt_type"]),
