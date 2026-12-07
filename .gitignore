@@ -221,3 +221,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- Project outputs (re-create them with `python run_pipeline.py`) ---
+data/raw/*.csv
+database/*.db
+reports/*.xlsx
