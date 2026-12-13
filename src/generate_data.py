@@ -106,8 +106,8 @@ def build_products(rng: np.random.Generator, n_products: int, start: pd.Timestam
 # ---------------------------------------------------------------------------
 def _seasonality(dates: pd.DatetimeIndex, peak_month: int, strength: float) -> np.ndarray:
     """Smooth yearly wave: highest in the peak month, lowest six months later."""
-    peak_day = pd.Timestamp(year=2026, month=peak_month, day=15).dayofyear
-    angle = 2 * np.pi * (dates.dayofyear.to_numpy() - peak_day) / 365.25
+    peak_day = pd.Timestamp(year=2026, month=peak_month, day=15).day_of_year
+    angle = 2 * np.pi * (dates.day_of_year.to_numpy() - peak_day) / 365.25
     return 1 + strength * np.cos(angle)
 
 
@@ -176,7 +176,7 @@ def expected_demand(rng: np.random.Generator, product, dates: pd.DatetimeIndex,
     low, high = config.DEMAND_PROFILES[product.demand_profile][1]
     base = rng.uniform(low, high)
 
-    weekday = np.array(config.WEEKDAY_FACTORS)[dates.dayofweek.to_numpy()]
+    weekday = np.array(config.WEEKDAY_FACTORS)[dates.day_of_week.to_numpy()]
     promo_uplift = 1 + config.PROMO_ELASTICITY * discount
 
     return (base

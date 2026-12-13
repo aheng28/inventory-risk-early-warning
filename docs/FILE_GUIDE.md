@@ -346,6 +346,7 @@ last row."
 | `requirements-dev.txt` | Adds pytest for running the tests. |
 | `pytest.ini` | Tells pytest where the tests and code live. |
 | `.gitignore` | Keeps generated files and Python clutter out of Git. |
+| `.github/workflows/tests.yml` | Tells GitHub to run the whole pipeline and all the tests every time code is pushed. The green "tests" badge at the top of the README shows the result. |
 
 ---
 
