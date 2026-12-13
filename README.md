@@ -1,21 +1,58 @@
 # Inventory Risk Early Warning System
 
-A portfolio project for retail / FMCG inventory analytics, built with **Python, SQL and Excel**.
+[![tests](https://github.com/aheng28/inventory-risk-early-warning/actions/workflows/tests.yml/badge.svg)](https://github.com/aheng28/inventory-risk-early-warning/actions/workflows/tests.yml)
 
-The goal: spot **slow-moving, overstocked and soon-to-expire stock early**, before it turns into
-dead stock and write-offs. The project:
+An early-warning system for retail / FMCG inventory, built with **Python, SQL and Excel**.
+It spots **dead stock, stock about to expire, overstock, falling demand and likely stockouts**
+early, while there is still time to act, and turns them into an Excel action list a store
+manager can use.
 
-1. **Generate** a realistic year of retail sales and stock data *(done)*
-2. **Store** it in a SQL database with a clean schema *(done)*
-3. **Analyse** it with SQL and Python to flag at-risk stock, and prove the flags work *(done)*
-4. **Reports** the results in a formatted Excel workbook *(done)*
+![Summary sheet of the Excel report](docs/images/report_summary.png)
 
-## Quick start
+## At a glance
+
+- **Data:** a simulated year of trading for 3 stores and 120 FMCG products (sales, deliveries,
+  batch expiry dates, write-offs, promotions), about 270,000 rows in a SQLite database.
+- **Analysis:** SQL (CTEs, window functions) and pandas compute days of cover, sell-through,
+  26-week trend, stock age and a FIFO expiry projection for each of the 360 store x SKU lines,
+  then six explainable rules raise flags with a reason and a recommended action.
+- **Proof it works:** checked against a hidden answer key and a back-test from three months
+  earlier (see below).
+- **Output:** a formatted Excel workbook with live formulas, charts, a prioritised action list
+  and a sheet per problem type.
+- **One command** rebuilds everything in about 10 seconds, and 33 automated tests check it.
+
+## Key findings
+
+As of 30 Nov 2026, out of 360 store x SKU lines:
+
+- **23 High-risk and 139 Medium-risk lines**, with **£15,555** of stock at risk on flagged lines.
+- 23 dead-stock lines, 37 with expiry risk, 42 at risk of running out, 64 with declining
+  demand and 126 slow movers.
+- The flags caught **all 46 planted problem products with no false alarms** on the 74 healthy ones.
+- In the back-test, **26 of 30 expiry warnings and all 23 dead-stock warnings came true** in the
+  following 13 weeks; predicted expiry (302 units) closely matched what actually expired (311).
+
+## Tech stack
+
+| Tool | Used for |
+|---|---|
+| Python (numpy, pandas) | Data simulation, metrics and risk rules |
+| SQLite + SQL | Schema with keys and `CHECK` rules; metric queries with CTEs and window functions |
+| openpyxl | Formatted Excel report with live `COUNTIFS` / `SUMIFS` formulas and charts |
+| pytest + GitHub Actions | 33 tests for data quality, analysis, no look-ahead and the report, run on every push |
+
+## How to run
 
 ```bash
+git clone https://github.com/aheng28/inventory-risk-early-warning.git
+cd inventory-risk-early-warning
 pip install -r requirements.txt
-python run_pipeline.py          # data, database, risk flags, evaluation and Excel report in under 10 seconds
+python run_pipeline.py          # data, database, risk flags, evaluation and Excel report in about 10 seconds
 ```
+
+The report is saved to `reports/inventory_risk_report.xlsx`. To look at it without running
+anything, open the [sample copy](docs/sample_inventory_risk_report.xlsx).
 
 Optional checks:
 
@@ -125,9 +162,7 @@ so there is no look-ahead.
 ## The Excel report
 
 `python run_pipeline.py` writes `reports/inventory_risk_report.xlsx`
-([sample copy](docs/sample_inventory_risk_report.xlsx)):
-
-![Summary sheet of the Excel report](docs/images/report_summary.png)
+([sample copy](docs/sample_inventory_risk_report.xlsx)); the Summary sheet is pictured at the top of this page.
 
 | Sheet | What's on it |
 |---|---|
@@ -165,9 +200,11 @@ inventory-risk-early-warning/
 ├── data/processed/          # risk results and scorecards (not committed)
 ├── database/                # generated SQLite database (not committed)
 ├── reports/                 # generated Excel report (not committed)
+├── .github/workflows/tests.yml  # runs the pipeline and tests on GitHub for every push
 ├── docs/
 │   ├── FILE_GUIDE.md        # plain-English guide to every file, for presenting
-│   └── sample_inventory_risk_report.xlsx  # the report from the sample data
+│   ├── sample_inventory_risk_report.xlsx  # the report from the sample data
+│   └── images/report_summary.png          # screenshot used in this README
 ├── requirements.txt         # numpy, pandas, openpyxl
 └── requirements-dev.txt     # + pytest
 ```
