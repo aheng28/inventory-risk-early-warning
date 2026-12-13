@@ -26,6 +26,7 @@ LOAD_ORDER = [
     "products",
     "product_profiles",
     "promotions",
+    "purchase_orders",
     "stock_receipts",
     "daily_sales",
     "daily_stock",

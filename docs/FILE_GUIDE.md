@@ -9,11 +9,13 @@ summary, what the file does, and a talking point that shows your thinking.
 
 **In one line:** runs the whole project with one command.
 
-It calls the data generator, saves the CSV files, then builds the database and prints
-how many rows went into each table. Later steps (analysis, Excel report) will be added here.
+It runs four stages: generate the data, load it into the database, flag at-risk stock,
+and check how good the flags are. It prints a short summary after each stage. The Excel
+report will be added as the last stage.
 
-**Talking point:** "Anyone can clone the repo and rebuild everything with one command in
-about five seconds. I don't commit generated data, I commit the code that makes it."
+**Talking point:** "Anyone can clone the repo and rebuild everything, data, database and
+risk flags, with one command in about six seconds. I don't commit generated data, I commit
+the code that makes it."
 
 ---
 
@@ -23,6 +25,7 @@ about five seconds. I don't commit generated data, I commit the code that makes 
 
 Dates, the three stores, the 8 product categories (with price ranges, shelf life, case sizes,
 supplier lead times, seasonal peaks), the demand profiles, and the ordering rules.
+It also holds `RISK_RULES`: every threshold the early-warning flags use (see below).
 
 **Talking point:** "If I want two years of data, or 500 SKUs, or a fourth store, I change
 one line here. The random seed makes the data reproducible, so my results are repeatable."
@@ -43,7 +46,9 @@ It works in four parts:
 3. **Store simulation:** for every store and SKU, every day:
    deliveries arrive → expired stock is thrown away → customers buy from the oldest stock
    first (FIFO) → stock is counted → the buyer reorders in full cases if stock is low.
-4. **Output:** turns everything into tables (sales, stock, deliveries, write-offs, etc.).
+4. **Output:** turns everything into tables (sales, stock, purchase orders, deliveries,
+   write-offs, etc.). Orders still on their way at the end of the year stay "open", like a
+   real purchase-order book.
 
 Each SKU gets a hidden "story" (fast mover, slow mover, declining, sudden demand drop,
 new launch). Some buyers over-order, and some SKUs get a big one-off "supplier deal".
@@ -73,8 +78,8 @@ so the database enforces the rules: keys, no negative stock, price above cost."
 **In one line:** defines the tables, how they link, and the rules the data must follow.
 
 - **Dimension tables** describe *things*: `stores`, `products`.
-- **Fact tables** record *events*: `daily_sales`, `daily_stock`, `stock_receipts`
-  (deliveries), `stock_writeoffs` (expired stock), `batch_stock_snapshot`
+- **Fact tables** record *events*: `daily_sales`, `daily_stock`, `purchase_orders`,
+  `stock_receipts` (deliveries), `stock_writeoffs` (expired stock), `batch_stock_snapshot`
   (what's left on the shelf at the end, by batch and expiry date).
 - **Supporting tables:** `promotions`, and `product_profiles` (the answer key).
 - **Indexes** on SKU and date to speed up the analysis queries.
@@ -112,13 +117,171 @@ reconciliation test is the same check a stock controller does."
 
 ---
 
+# Step 2: the risk analysis
+
+## The metrics, in plain English
+
+| Metric | What it means | Why a retailer cares |
+|---|---|---|
+| **Sales rate** | Average units sold per day over the last 4 weeks | The basis for everything else |
+| **Days of cover** | Stock on hand ÷ sales rate: how many days the stock will last | Too high = cash tied up; too low = empty shelf |
+| **Sell-through (13 weeks)** | Units sold ÷ (stock 13 weeks ago + units delivered since) | Share of the stock we had that actually sold |
+| **Trend (26 weeks)** | Sales rate in the last 26 weeks ÷ the 26 weeks before | Below 1 means demand is falling |
+| **Stock age** | Average and oldest age of the batches on the shelf | Old stock is a warning sign, and is closest to expiry |
+| **Units expiring** | Units projected to pass their expiry date before they sell | Future write-offs, in units and £ |
+| **Days to next delivery** | From the open purchase orders, or one lead time if nothing is on order | Tells us if the shelf empties before help arrives |
+
+## The six flags
+
+Each flag is a simple rule with its threshold in `src/config.py` (`RISK_RULES`).
+
+| Flag | Rule | Money at risk | Action |
+|---|---|---|---|
+| `DEAD_STOCK` | Stock on hand and no sale for 28+ days, **or** more than 180 days of cover | Whole stock value at cost | Stop ordering, mark down, transfer or return |
+| `EXPIRY_RISK` | Units projected to expire unsold within 13 weeks, and at least 10% of the stock | Those units at cost | Mark down or move the oldest batch |
+| `STOCKOUT_RISK` | Days of cover < days to next delivery + 2-day safety margin | Lost margin while the shelf is empty | Order now or expedite |
+| `OVERSTOCK` | More than 56 days (8 weeks) of cover, and not already dead stock | Value of stock beyond 8 weeks | Pause or cut orders |
+| `DECLINING` | Last 26 weeks' sales below 60% of the 26 weeks before (needs 13+ weeks of earlier history) | n/a (early warning) | Lower the forecast |
+| `SLOW_MOVER` | Fewer than 14 units a week in the store (13-week average), on sale 13+ weeks | n/a (range review) | Smaller case, fewer stores, or delist |
+
+Each store × SKU line gets a **risk level**: High (dead stock, or £100+ at risk), Medium
+(any other flag) or OK, a **reason** that quotes the numbers (for example *"2016 units on
+hand, last sale 10 days ago, over a year of cover"*) and a **recommended action**.
+
+**Talking point:** "I kept the rules deliberately simple, the kind a buyer can check on a
+calculator. A black-box score is hard to act on; a sentence that says *why* gets used."
+
+---
+
+## `sql/risk_metrics.sql`: the metrics query
+
+**In one line:** one SQL query that pulls every raw number the rules need, for each store × SKU.
+
+It uses CTEs (`WITH` blocks) to build the pieces separately: sales split into 4, 13 and
+26-week windows, today's stock and stock 13 weeks ago, days out of stock, deliveries,
+write-offs and open purchase orders. Then it joins them into one row per store × SKU.
+Everything is filtered by a parameter `:as_of`, so the query can be run "as if it were"
+any earlier date.
+
+**Talking point:** "I push the aggregation into SQL, close to the data, and keep Python for
+the logic. And because every date filter uses `:as_of`, I can replay the check on a past
+date, which is how I back-test it."
+
+---
+
+## `sql/stock_batches_as_of.sql`: which batches are on the shelf
+
+**In one line:** works out which deliveries make up today's stock, so we know its age and expiry.
+
+Stores sell the oldest stock first (FIFO), so what's left on the shelf must be the newest
+deliveries. The query walks back from the newest delivery, keeping a **running total with
+a window function** (`SUM(...) OVER (PARTITION BY ... ORDER BY ...)`), until it reaches
+today's stock count.
+
+**Talking point:** "Most systems only store a stock total, not which batches it's made of.
+I rebuilt the batch picture from deliveries and the FIFO rule, and a test proves it matches
+the simulator's own batch list exactly."
+
+---
+
+## `src/analyse_risk.py`: the early-warning engine (the heart of step two)
+
+**In one line:** turns the SQL numbers into metrics, applies the six rules, and explains each flag.
+
+It works in four parts:
+
+1. **Load:** runs the two SQL files for the chosen date (default: the last day of data).
+2. **Metrics:** sales rate, days of cover, sell-through, 26-week trend, days since last sale,
+   stock value, and the **FIFO expiry projection**: a batch can only start selling once the
+   older batches ahead of it have gone, so by its expiry date it can sell at most
+   *rate × days left − units ahead of it*. Anything left over will be written off.
+3. **Flags:** one True/False column per rule, plus the money at risk for each.
+4. **Summary:** risk level, main issue, a reason sentence and a recommended action. Results
+   are sorted by risk and value, and saved to the `risk_assessment` table and
+   `data/processed/risk_assessment.csv` for the Excel report.
+
+**Talking point:** "New products are handled carefully: rates only count days the product
+was actually on sale, and a product needs 13 weeks of history before I judge its trend or
+call it slow. Otherwise every new launch would look like a problem."
+
+---
+
+## `src/evaluate_flags.py`: how good are the flags?
+
+**In one line:** measures the flags two ways: against the hidden answer key, and with a back-test.
+
+1. **Answer key:** compares flags with each SKU's hidden demand profile and reports
+   **recall** (share of planted problems caught) and **precision** (share of flags that
+   were fair calls). A real business has no answer key; simulated data lets me have one.
+2. **Back-test:** runs the whole check as it would have run on **31 Aug 2026**, using only
+   data up to that day, then looks at the next 13 weeks: did flagged stock really expire,
+   did flagged shelves really go empty, did dead stock really not sell?
+3. **Threshold trade-off:** re-runs the stockout back-test with different safety margins
+   (0 to 5 days) to show the precision vs recall trade-off.
+
+Results print at the end of `run_pipeline.py` and are saved as CSVs in `data/processed/`.
+
+**Results (seed 42):**
+
+| Check | Result |
+|---|---|
+| Dead stock vs "demand drop" SKUs | caught 9 of 10, 0 false alarms |
+| Slow mover vs "slow mover" SKUs | caught 24 of 24, 0 false alarms |
+| Declining vs "declining" and "demand drop" SKUs | caught 22 of 22, 0 false alarms |
+| Any product warning on healthy SKUs (fast, steady, new) | 0 of 74 |
+| Back-test: expiry risk | 26 of 30 flags came true (87%); predicted 302 units, 311 actually expired |
+| Back-test: dead stock | 23 of 23 came true |
+| Back-test: stockout risk | 17 of 41 came true (41%), caught 43% of stockouts |
+
+**Talking points:**
+
+- *The one dead-stock miss is a bakery item*: its stock goes out of date in days, so it
+  never sits long enough to become dead stock. It is flagged declining and slow instead,
+  which is the right call.
+- *The answer-key scores are high because simulated profiles are cleaner than real life.*
+  That's why I added the back-test: it checks predictions against what happened next,
+  which is the honest test of an early-warning system.
+- *Stockouts are the hardest to predict* because many come from random demand spikes. The
+  first version ignored stock already on order and raised many false alarms; adding a
+  purchase-orders table fixed that. Then I chose a 2-day safety margin from the trade-off
+  table: going from 0 to 2 days lifts recall from 15% to 43% for a small drop in
+  precision, and a false alarm costs a buyer a minute, while a real stockout loses sales.
+- *Where expiry flags miss:* 17 of the 18 missed lines are bread and dairy with only days
+  of shelf life. On average sales they would sell through, but a couple of quiet days leave
+  a few loaves to throw away. The projection uses the *average* sales rate; allowing for
+  day-to-day variation would catch more of these, at the cost of more alarms.
+
+---
+
+## `tests/test_risk_analysis.py`: proof the analysis is right
+
+**In one line:** tests each rule on tiny examples, the SQL on real data, and the overall quality.
+
+- **Rule tests:** hand-made lines where the right answer is obvious (no sale for 40 days
+  → dead stock; 70 days of cover → overstock valued on the excess only; a new product is
+  never called slow or declining; the FIFO expiry maths on a two-batch example).
+- **SQL tests:** the FIFO batch query matches the simulator's batch list exactly; one row
+  per store × SKU.
+- **No look-ahead test:** runs the check for a past date, deletes every row after that
+  date from a copy of the database, runs it again and proves the answer is identical.
+- **Quality guards:** on the full sample data, recall and precision stay above 80% and
+  back-tested expiry flags stay above 70% precision, so a future change can't quietly
+  break the flags.
+
+**Talking point:** "The look-ahead test is the one I'd point to. In back-testing it's easy
+to leak future data by accident, which makes results look better than they are. This test
+makes that impossible to miss."
+
+---
+
 ## Folders and other files
 
 | Path | What it is |
 |---|---|
 | `data/raw/` | CSV copies of every table, handy for opening in Excel. Generated, not committed. |
+| `data/processed/` | Analysis outputs: `risk_assessment.csv` and the evaluation scorecards. Generated, not committed. |
 | `database/` | The SQLite database `inventory.db`. Generated, not committed. |
-| `reports/` | Where the Excel early-warning report will be saved (step 4). |
+| `reports/` | Where the Excel early-warning report will be saved (next step). |
 | `requirements.txt` | The only two libraries needed: numpy and pandas. |
 | `requirements-dev.txt` | Adds pytest for running the tests. |
 | `pytest.ini` | Tells pytest where the tests and code live. |
@@ -133,5 +296,9 @@ Python simulation of three stores selling 120 FMCG products for a year, with sea
 promotions, supplier lead times, case sizes and batch expiry dates, and loaded it into a SQL
 database with a proper schema and data quality tests. I built in known problems, like
 products whose demand collapses after a bulk buy, so I can prove my analysis catches them.
-Next I'll analyse it in Python to flag slow-moving, overstocked and expiring items, and
-export the results to an Excel report a store manager could act on."
+Then I wrote SQL and Python that compute days of cover, sell-through, stock age and a FIFO
+expiry projection for every product in every store, and flag dead stock, expiry risk,
+stockout risk, overstock, declining demand and slow movers, each with a plain-English
+reason and an action. It caught all 46 planted problem products with no false alarms on
+healthy ones, and in a back-test from three months earlier, 87% of its expiry warnings came
+true. Next I'll export the results to an Excel report a store manager could act on."

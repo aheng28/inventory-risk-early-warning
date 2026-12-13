@@ -142,3 +142,40 @@ PROMOS_PER_PRODUCT = (0, 3)
 PROMO_LENGTH_DAYS = (7, 14)
 PROMO_DISCOUNT = (0.10, 0.30)
 PROMO_ELASTICITY = 3.0           # 20% off -> +60% demand
+
+# ---------------------------------------------------------------------------
+# Step 2: risk analysis thresholds
+# Every rule the early-warning system uses is a plain number here, so a
+# buyer or manager can read, question and change it without touching code.
+# ---------------------------------------------------------------------------
+PROCESSED_DATA_DIR = PROJECT_ROOT / "data" / "processed"
+RISK_METRICS_SQL = PROJECT_ROOT / "sql" / "risk_metrics.sql"
+BATCHES_AS_OF_SQL = PROJECT_ROOT / "sql" / "stock_batches_as_of.sql"
+
+RISK_RULES = {
+    # Sales rate used for cover and expiry projections: the last 4 weeks.
+    "rate_window_days": 28,
+    # DEAD STOCK: stock on the shelf that is effectively not selling.
+    "dead_no_sale_days": 28,          # no sale for 4+ weeks, or ...
+    "dead_cover_days": 180,           # ... more than 6 months of stock at today's rate
+    # OVERSTOCK: more stock than the business needs right now.
+    "overstock_cover_days": 56,       # more than 8 weeks of cover
+    # SLOW MOVER: sells too slowly to justify its shelf space and full-case orders.
+    "slow_units_per_week": 14,        # fewer than 14 units a week in the store (13-week average)
+    # DECLINING DEMAND: sales trending down.
+    "decline_ratio": 0.60,            # last 26 weeks < 60% of the 26 weeks before
+    "decline_min_history_days": 91,   # need 13+ weeks of earlier history to judge a trend
+    # EXPIRY RISK: stock that will pass its expiry date before it sells (FIFO projection).
+    "expiry_horizon_days": 91,        # only batches expiring in the next 13 weeks (actionable now)
+    "expiry_min_units": 1,
+    "expiry_min_share": 0.10,         # ... and at least 10% of the stock on hand
+    # STOCKOUT RISK: the shelf empties before the next delivery arrives
+    # (the open order if there is one, otherwise one supplier lead time away).
+    "stockout_buffer_days": 2,        # cover < days to next delivery + a 2-day safety margin
+    # Risk level: a flagged item with at least this much money at risk is "High".
+    "high_value_at_risk": 100.0,
+}
+
+# The early-warning check runs "as of" a date. By default: the last day of data.
+BACKTEST_AS_OF = "2026-08-31"       # an earlier date used to test flags against what happened next
+BACKTEST_HORIZON_DAYS = 91

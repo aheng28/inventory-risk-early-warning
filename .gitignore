@@ -224,5 +224,6 @@ __marimo__/
 
 # --- Project outputs (re-create them with `python run_pipeline.py`) ---
 data/raw/*.csv
+data/processed/*.csv
 database/*.db
 reports/*.xlsx

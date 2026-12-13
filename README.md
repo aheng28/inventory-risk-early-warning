@@ -7,21 +7,21 @@ dead stock and write-offs. The finished project will:
 
 1. **Generate** a realistic year of retail sales and stock data *(done)*
 2. **Store** it in a SQL database with a clean schema *(done)*
-3. **Analyse** it in Python to flag at-risk SKUs *(next)*
+3. **Analyse** it with SQL and Python to flag at-risk stock, and prove the flags work *(done)*
 4. **Report** the results in a formatted Excel workbook *(next)*
 
 ## Quick start
 
 ```bash
 pip install -r requirements.txt
-python run_pipeline.py          # builds data/raw/*.csv and database/inventory.db in ~5 seconds
+python run_pipeline.py          # data, database, risk flags and evaluation in ~6 seconds
 ```
 
 Optional checks:
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                          # data quality tests
+pytest                          # data quality and risk analysis tests
 ```
 
 The data is created from a fixed random seed, so everyone who runs this gets the same numbers.
@@ -71,34 +71,80 @@ analysis step can be tested on whether it flags the right items.
 | `stores` | store | 3 |
 | `products` | SKU: category, brand, cost, price, case size, shelf life, lead time | 120 |
 | `promotions` | price promotion on a SKU | ~180 |
+| `purchase_orders` | order placed by the buyer (136 still open at the end) | ~15,300 |
 | `stock_receipts` | delivery batch, with expiry date | ~15,500 |
 | `daily_sales` | store × SKU × day with sales | ~107,000 |
 | `daily_stock` | store × SKU × day closing stock | ~128,000 |
 | `stock_writeoffs` | batch thrown away after expiry | ~2,400 |
 | `batch_stock_snapshot` | batch still on hand at the end of the period | ~520 |
 | `product_profiles` | SKU's simulated demand profile (answer key) | 120 |
+| `risk_assessment` | store × SKU risk flags and metrics (written by the analysis) | 360 |
 
 Primary keys, foreign keys and `CHECK` rules (e.g. stock can't be negative, price must be
 above cost) protect data quality. [`sql/sample_queries.sql`](sql/sample_queries.sql) has
 ready-made queries to explore it.
 
+## The early-warning analysis
+
+For every store × SKU, [`sql/risk_metrics.sql`](sql/risk_metrics.sql) pulls the raw numbers
+and [`src/analyse_risk.py`](src/analyse_risk.py) turns them into **days of cover,
+sell-through, 26-week trend, stock age** and a **FIFO expiry projection** (which batches
+will pass their expiry date before they sell). Six simple, explainable rules, all set in
+`RISK_RULES` in [`src/config.py`](src/config.py), raise the flags:
+
+| Flag | Rule |
+|---|---|
+| Dead stock | No sale for 28+ days, or more than 180 days of cover |
+| Expiry risk | Units projected to expire unsold within 13 weeks (10%+ of stock) |
+| Stockout risk | Stock runs out before the next delivery (+2-day safety margin) |
+| Overstock | More than 8 weeks of cover |
+| Declining | Last 26 weeks' sales below 60% of the 26 weeks before |
+| Slow mover | Fewer than 14 units a week in the store |
+
+Each line gets a risk level (High / Medium / OK), the money at risk, a reason that quotes
+the numbers, and a recommended action. Results go to the `risk_assessment` table and
+`data/processed/risk_assessment.csv`.
+
+### Do the flags work?
+
+[`src/evaluate_flags.py`](src/evaluate_flags.py) checks them two ways:
+
+- **Against the answer key** (the hidden demand profile of each SKU): all 46 planted
+  problem SKUs got a warning, with no product warnings on the 74 healthy ones. Dead stock
+  caught 9 of 10 "demand drop" SKUs (the miss is a bakery item that expires before it can
+  sit unsold).
+- **Back-test:** the check is re-run as of 31 Aug 2026, using only data up to that day,
+  and compared with the next 13 weeks. 26 of 30 expiry warnings came true (predicted 302
+  units, 311 actually expired), all 23 dead-stock warnings came true, and stockout
+  warnings had 41% precision and 43% recall. A threshold sweep shows the precision/recall
+  trade-off behind the 2-day stockout safety margin.
+
+A test deletes all data after the back-test date and checks the results don't change,
+so there is no look-ahead.
+
 ## Project structure
 
 ```
 inventory-risk-early-warning/
-├── run_pipeline.py          # one command: generate data -> load database
+├── run_pipeline.py          # one command: data -> database -> risk flags -> evaluation
 ├── src/
-│   ├── config.py            # all settings: dates, stores, categories, demand profiles
+│   ├── config.py            # all settings: dates, stores, categories, risk thresholds
 │   ├── generate_data.py     # simulates sales, stock, deliveries, expiry
-│   └── load_to_sql.py       # creates the SQLite schema and loads the tables
+│   ├── load_to_sql.py       # creates the SQLite schema and loads the tables
+│   ├── analyse_risk.py      # metrics, flags, reasons and actions per store x SKU
+│   └── evaluate_flags.py    # answer-key scorecard and back-test
 ├── sql/
 │   ├── schema.sql           # table definitions, keys, rules, indexes
+│   ├── risk_metrics.sql     # store x SKU metrics as of any date (CTEs)
+│   ├── stock_batches_as_of.sql # which batches are on the shelf (window function, FIFO)
 │   └── sample_queries.sql   # example SQL for exploring the data
 ├── tests/
-│   └── test_data_quality.py # proves the data reconciles and loads cleanly
+│   ├── test_data_quality.py # proves the data reconciles and loads cleanly
+│   └── test_risk_analysis.py # rule, SQL, no-look-ahead and quality tests
 ├── data/raw/                # generated CSV files (not committed)
+├── data/processed/          # risk results and scorecards (not committed)
 ├── database/                # generated SQLite database (not committed)
-├── reports/                 # Excel report will go here (step 4)
+├── reports/                 # Excel report will go here (next step)
 ├── docs/FILE_GUIDE.md       # plain-English guide to every file, for presenting
 ├── requirements.txt         # numpy, pandas
 └── requirements-dev.txt     # + pytest
