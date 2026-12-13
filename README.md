@@ -3,18 +3,18 @@
 A portfolio project for retail / FMCG inventory analytics, built with **Python, SQL and Excel**.
 
 The goal: spot **slow-moving, overstocked and soon-to-expire stock early**, before it turns into
-dead stock and write-offs. The finished project will:
+dead stock and write-offs. The project:
 
 1. **Generate** a realistic year of retail sales and stock data *(done)*
 2. **Store** it in a SQL database with a clean schema *(done)*
 3. **Analyse** it with SQL and Python to flag at-risk stock, and prove the flags work *(done)*
-4. **Report** the results in a formatted Excel workbook *(next)*
+4. **Reports** the results in a formatted Excel workbook *(done)*
 
 ## Quick start
 
 ```bash
 pip install -r requirements.txt
-python run_pipeline.py          # data, database, risk flags and evaluation in ~6 seconds
+python run_pipeline.py          # data, database, risk flags, evaluation and Excel report in under 10 seconds
 ```
 
 Optional checks:
@@ -122,17 +122,36 @@ the numbers, and a recommended action. Results go to the `risk_assessment` table
 A test deletes all data after the back-test date and checks the results don't change,
 so there is no look-ahead.
 
+## The Excel report
+
+`python run_pipeline.py` writes `reports/inventory_risk_report.xlsx`
+([sample copy](docs/sample_inventory_risk_report.xlsx)):
+
+![Summary sheet of the Excel report](docs/images/report_summary.png)
+
+| Sheet | What's on it |
+|---|---|
+| Summary | Headline numbers, breakdowns by flag, category and store, top 10 lines, charts. All numbers are live `COUNTIFS` / `SUMIFS` formulas over the All Lines sheet |
+| Action List | Every flagged line, High risk first, with the reason and the action |
+| Dead Stock … Slow Movers | One sheet per flag, with the columns that matter for that problem |
+| Flag Accuracy | Answer-key scorecard, back-test and the stockout margin trade-off |
+| All Lines | Every store × SKU line with every metric |
+| How It Works | The rules and thresholds in plain English |
+
+Built by [`src/build_report.py`](src/build_report.py) with openpyxl.
+
 ## Project structure
 
 ```
 inventory-risk-early-warning/
-├── run_pipeline.py          # one command: data -> database -> risk flags -> evaluation
+├── run_pipeline.py          # one command: data -> database -> risk flags -> evaluation -> Excel
 ├── src/
 │   ├── config.py            # all settings: dates, stores, categories, risk thresholds
 │   ├── generate_data.py     # simulates sales, stock, deliveries, expiry
 │   ├── load_to_sql.py       # creates the SQLite schema and loads the tables
 │   ├── analyse_risk.py      # metrics, flags, reasons and actions per store x SKU
-│   └── evaluate_flags.py    # answer-key scorecard and back-test
+│   ├── evaluate_flags.py    # answer-key scorecard and back-test
+│   └── build_report.py      # formatted Excel early-warning report
 ├── sql/
 │   ├── schema.sql           # table definitions, keys, rules, indexes
 │   ├── risk_metrics.sql     # store x SKU metrics as of any date (CTEs)
@@ -140,13 +159,16 @@ inventory-risk-early-warning/
 │   └── sample_queries.sql   # example SQL for exploring the data
 ├── tests/
 │   ├── test_data_quality.py # proves the data reconciles and loads cleanly
-│   └── test_risk_analysis.py # rule, SQL, no-look-ahead and quality tests
+│   ├── test_risk_analysis.py # rule, SQL, no-look-ahead and quality tests
+│   └── test_report.py       # every sheet lists the right lines; formulas cover all rows
 ├── data/raw/                # generated CSV files (not committed)
 ├── data/processed/          # risk results and scorecards (not committed)
 ├── database/                # generated SQLite database (not committed)
-├── reports/                 # Excel report will go here (next step)
-├── docs/FILE_GUIDE.md       # plain-English guide to every file, for presenting
-├── requirements.txt         # numpy, pandas
+├── reports/                 # generated Excel report (not committed)
+├── docs/
+│   ├── FILE_GUIDE.md        # plain-English guide to every file, for presenting
+│   └── sample_inventory_risk_report.xlsx  # the report from the sample data
+├── requirements.txt         # numpy, pandas, openpyxl
 └── requirements-dev.txt     # + pytest
 ```
 
