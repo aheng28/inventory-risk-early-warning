@@ -9,12 +9,12 @@ summary, what the file does, and a talking point that shows your thinking.
 
 **In one line:** runs the whole project with one command.
 
-It runs four stages: generate the data, load it into the database, flag at-risk stock,
-and check how good the flags are. It prints a short summary after each stage. The Excel
-report will be added as the last stage.
+It runs five stages: generate the data, load it into the database, flag at-risk stock,
+check how good the flags are, and build the Excel report. It prints a short summary after
+each stage.
 
-**Talking point:** "Anyone can clone the repo and rebuild everything, data, database and
-risk flags, with one command in about six seconds. I don't commit generated data, I commit
+**Talking point:** "Anyone can clone the repo and rebuild everything, data, database,
+risk flags and the Excel report, with one command in under ten seconds. I don't commit generated data, I commit
 the code that makes it."
 
 ---
@@ -274,6 +274,64 @@ makes that impossible to miss."
 
 ---
 
+# Step 3: the Excel report
+
+## `src/build_report.py`: the Excel early-warning report
+
+**In one line:** turns the risk results into a formatted workbook a store manager or buyer can act on.
+
+It reads the `risk_assessment` table (and the accuracy scorecards from step 2) and writes
+`reports/inventory_risk_report.xlsx` with 11 sheets:
+
+| Sheet | Who it's for | What's on it |
+|---|---|---|
+| **Summary** | Manager, 30-second read | Six headline numbers (lines checked, High / Medium lines, money at risk, dead stock value, stock value on flagged lines), tables by flag, category and store, the top 10 lines, and two charts |
+| **Action List** | Buyer, working through the problems | Every flagged line, High first then by money at risk, with the reason (one flag per line) and what to do. Filter arrows and frozen headers |
+| **Dead Stock, Expiry Risk, Stockout Risk, Overstock, Declining, Slow Movers** | Whoever owns that problem | Only the lines with that flag, and only the columns that matter for it (e.g. expiry date and units expiring for Expiry Risk; days to next delivery and units on order for Stockout Risk), sorted by what's most urgent |
+| **Flag Accuracy** | Anyone asking "can I trust this?" | The answer-key scorecard, the back-test, and the stockout safety-margin trade-off with a chart |
+| **All Lines** | Analyst | Every store × SKU line with every metric: the data the Summary is calculated from |
+| **How It Works** | New reader | The six rules, risk levels, measures and current thresholds in plain English |
+
+Design choices:
+
+- **The Summary uses live Excel formulas** (`COUNTIF`, `COUNTIFS`, `SUMIFS`) over the All
+  Lines sheet, not numbers pasted in from Python. Click any headline number and you can see
+  how it was worked out, and it would update if the data changed.
+- **Money is counted once per line**, under its most serious flag, so the "by flag"
+  column adds up to the headline total instead of double counting a line with three flags.
+- **Colour means one thing:** red / amber / green fill on the risk level column only, so
+  the eye goes straight to what matters.
+- **Built with openpyxl**, which gives full control over formatting, conditional colours,
+  native Excel charts and print settings (every sheet prints landscape, one page wide).
+- **One sheet per flag** because a buyer fixing stockouts needs different columns from
+  someone clearing dead stock.
+
+The report itself is generated, not committed. A copy from the sample data is in
+[`docs/sample_inventory_risk_report.xlsx`](sample_inventory_risk_report.xlsx) so it can be
+opened straight from GitHub.
+
+**Talking point:** "I designed it for the person who has to act on it. The Summary answers
+'how bad is it and where', the Action List answers 'what do I do first and why', and every
+number on the Summary is a formula you can click on, so nobody has to take my Python on trust."
+
+---
+
+## `tests/test_report.py`: proof the report is right
+
+**In one line:** builds the report from a small dataset and checks it lists exactly the right lines.
+
+It checks that every sheet is there; the Action List has every flagged line, worst first,
+and no healthy ones; each flag sheet lists exactly the lines with that flag; the All Lines
+sheet has every row; every Summary formula covers the full data range (a range cut one row
+short is a classic spreadsheet bug); and the report built from the database matches the
+one built straight from the analysis.
+
+**Talking point:** "A report is code too. The range test catches the error that's easy
+to make in a spreadsheet and hard to spot by eye: a total that silently leaves out the
+last row."
+
+---
+
 ## Folders and other files
 
 | Path | What it is |
@@ -281,8 +339,10 @@ makes that impossible to miss."
 | `data/raw/` | CSV copies of every table, handy for opening in Excel. Generated, not committed. |
 | `data/processed/` | Analysis outputs: `risk_assessment.csv` and the evaluation scorecards. Generated, not committed. |
 | `database/` | The SQLite database `inventory.db`. Generated, not committed. |
-| `reports/` | Where the Excel early-warning report will be saved (next step). |
-| `requirements.txt` | The only two libraries needed: numpy and pandas. |
+| `reports/` | Where `python run_pipeline.py` saves `inventory_risk_report.xlsx`. Generated, not committed. |
+| `docs/sample_inventory_risk_report.xlsx` | A copy of the report from the sample data, so it can be opened without running anything. |
+| `docs/images/report_summary.png` | Picture of the report's Summary sheet, shown in the README. |
+| `requirements.txt` | The only three libraries needed: numpy, pandas and openpyxl (for the Excel report). |
 | `requirements-dev.txt` | Adds pytest for running the tests. |
 | `pytest.ini` | Tells pytest where the tests and code live. |
 | `.gitignore` | Keeps generated files and Python clutter out of Git. |
@@ -301,4 +361,7 @@ expiry projection for every product in every store, and flag dead stock, expiry 
 stockout risk, overstock, declining demand and slow movers, each with a plain-English
 reason and an action. It caught all 46 planted problem products with no false alarms on
 healthy ones, and in a back-test from three months earlier, 87% of its expiry warnings came
-true. Next I'll export the results to an Excel report a store manager could act on."
+true. Finally it writes an Excel report a store manager can act on: a one-page summary with
+live formulas and charts, a prioritised action list with the reason for every flag, a sheet
+per problem type, and a page showing how far the flags can be trusted. One command rebuilds
+the whole thing."
